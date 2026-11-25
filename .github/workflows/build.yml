@@ -1,0 +1,44 @@
+name: Build Vocal Tune VST3
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+          - os: ubuntu-22.04
+            name: Linux
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar dependencias (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev
+
+      - name: Configurar
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilar
+        run: cmake --build build --config Release --parallel
+
+      - name: Firma ad-hoc (macOS)
+        if: runner.os == 'macOS'
+        run: codesign --force --deep -s - "build/VocalTune_artefacts/Release/VST3/Vocal Tune.vst3"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VocalTune-VST3-${{ matrix.name }}
+          path: build/VocalTune_artefacts/Release/VST3

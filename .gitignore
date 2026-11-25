@@ -1,0 +1,5 @@
+build/
+build-*/
+JUCE/
+.vs/
+.DS_Store
