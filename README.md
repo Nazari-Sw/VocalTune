@@ -33,8 +33,8 @@ FL Studio no soporta ARA, así que Vocal Tune usa **modo captura** (como el "Tra
 | **SNAP** | Al arrastrar, la nota cae en notas de la escala (mantén Alt para moverla libre) |
 | **CENTER %** | Cuánto se lleva el centro de cada nota a la nota de la escala más cercana |
 | **DRIFT %** | Cuánto se aplana el vibrato dentro de cada nota (0 % por defecto: suena natural). No toca las entradas/salidas de la nota |
-| **CORRECT** | Aplica CENTER y DRIFT a las notas seleccionadas (o a todas si no hay selección) |
-| **RESET** | Devuelve las notas seleccionadas (o todas) al original |
+| **CORRECT ALL / SEL.** | Afina las notas **donde están ahora** (respeta las que moviste a mano): las seleccionadas, o todas si no hay selección (Esc quita la selección) |
+| **RESET ALL / SEL.** | Devuelve las notas seleccionadas (o todas) al original |
 
 ### En el editor de notas
 - **Clic** selecciona · **Shift/Ctrl+clic** agrega a la selección · **arrastrar en vacío** selecciona con un rectángulo

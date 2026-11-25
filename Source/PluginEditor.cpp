@@ -205,7 +205,7 @@ VocalTuneAudioProcessorEditor::VocalTuneAudioProcessorEditor (VocalTuneAudioProc
     centerSlider.setTooltip ("How much each note's center moves to the nearest scale note");
     driftSlider.setTooltip ("How much vibrato and pitch drift is flattened");
 
-    correctButton.setTooltip ("Apply Center/Drift correction to the selected notes (or all if none selected)");
+    correctButton.setTooltip ("Tune the notes where they are now (your moved notes stay moved): selected notes, or all if none is selected. Esc = deselect");
     correctButton.onClick = [this] { noteEditor.correctPitch ((float) centerSlider.getValue() / 100.0f,
                                                               (float) driftSlider.getValue() / 100.0f); };
     resetButton.setTooltip ("Restore the selected notes (or all) to the original recording");
@@ -244,6 +244,9 @@ void VocalTuneAudioProcessorEditor::updateCaptureButton()
     const bool ready = st == Status::ready;
     const bool previewing = proc.isPreviewing();
     playButton.setButtonText (previewing ? "STOP" : "PLAY");
+    const bool sel = noteEditor.hasSelection();
+    correctButton.setButtonText (sel ? "CORRECT SEL." : "CORRECT ALL");
+    resetButton.setButtonText (sel ? "RESET SEL." : "RESET ALL");
     playButton.setToggleState (previewing, dontSendNotification);
     for (auto* c : std::initializer_list<Component*> { &undoButton, &redoButton, &correctButton, &resetButton, &playButton })
         c->setEnabled (ready);
@@ -381,8 +384,8 @@ void VocalTuneAudioProcessorEditor::resized()
     scaleBox.setBounds (134, y, 160, h);
     snapButton.setBounds (302, y, 64, h);
 
-    resetButton.setBounds (w - 20 - 76, y, 76, h);
-    correctButton.setBounds (resetButton.getX() - 8 - 96, y, 96, h);
+    resetButton.setBounds (w - 20 - 92, y, 92, h);
+    correctButton.setBounds (resetButton.getX() - 8 - 112, y, 112, h);
     const int sliderW = jlimit (110, 220, (correctButton.getX() - 14 - 440 - 50) / 2);
     driftSlider.setBounds (correctButton.getX() - 14 - sliderW, y, sliderW, h);
     centerSlider.setBounds (driftSlider.getX() - 50 - sliderW, y, sliderW, h);

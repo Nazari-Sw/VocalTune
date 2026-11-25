@@ -728,12 +728,16 @@ void NoteEditor::correctPitch (float centerAmount, float driftAmount)
     std::vector<int> targets = selection;
     if (targets.empty()) for (int n = 0; n < (int) data->notes.size(); ++n) targets.push_back (n);
 
+    // Afina cada nota donde está AHORA (respeta las notas movidas a mano): lleva su centro
+    // actual hacia la nota de la escala más cercana, en la proporción de CENTER.
     for (int n : targets)
     {
         const auto& nt = data->notes[(size_t) n];
-        const int target = pf::scales::nearest (proc.key.load(), proc.scale.load(), nt.centerMidi);
-        edits[(size_t) n].shift = ((float) target - nt.centerMidi) * centerAmount;
-        edits[(size_t) n].drift = 1.0f - driftAmount;
+        auto& e = edits[(size_t) n];
+        const float current = nt.centerMidi + e.shift;
+        const int target = pf::scales::nearest (proc.key.load(), proc.scale.load(), current);
+        e.shift += ((float) target - current) * centerAmount;
+        e.drift = 1.0f - driftAmount;
     }
     pushEdits (true);
     repaint();
