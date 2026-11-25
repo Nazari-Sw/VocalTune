@@ -50,8 +50,72 @@ static void printNotes (const AnalysisData& a, const char* title)
                      n.centerMidi, noteName ((int) std::lround (n.centerMidi)).c_str(), (int) std::lround ((n.centerMidi - std::lround (n.centerMidi)) * 100));
 }
 
+
+// Notas con final que se desvanece y se vuelve aireado (como una voz real con reverb/aire)
+static std::vector<float> synthTails (double sr, std::vector<std::pair<double,double>>& truth)
+{
+    std::vector<float> out; std::mt19937 rng (7); std::normal_distribution<float> nd (0, 1);
+    const double F[3] = { 700, 1220, 2600 }, B[3] = { 110, 120, 160 };
+    const float notes[] = { 57, 60, 64, 62 };
+    double phase = 0;
+    for (int i = 0; i < (int) (0.3 * sr); ++i) out.push_back (0);
+    for (float midi : notes)
+    {
+        const double dur = 1.0, tailStart = 0.45;
+        truth.push_back ({ out.size() / sr, out.size() / sr + dur });
+        float lp = 0;
+        for (int i = 0; i < (int) (dur * sr); ++i)
+        {
+            double t = i / sr;
+            double f0 = 440.0 * std::pow (2.0, (midi - 69 + 0.3 * std::sin (2 * M_PI * 5 * t)) / 12.0);
+            phase += f0 / sr;
+            double amp = 1.0, breath = 0.03;
+            if (t > tailStart)
+            {
+                double u = (t - tailStart) / (dur - tailStart);      // 0..1
+                amp = std::pow (10.0, -42.0 * u / 20.0);              // cae 42 dB
+                breath = 0.03 + 0.9 * u;                              // cada vez más aire
+            }
+            double env = std::min (1.0, t / 0.03);
+            float v = 0;
+            for (int h = 1; h * f0 < sr / 2 - 500; ++h)
+            {
+                double fh = h * f0, a = 0;
+                for (int k = 0; k < 3; ++k) a += 1.0 / (1.0 + std::pow ((fh - F[k]) / B[k], 2)) * (k == 0 ? 1.0 : k == 1 ? 0.6 : 0.3);
+                a = (a + 0.02) / std::pow (h, 0.5);
+                v += (float) (0.12 * a * std::sin (2 * M_PI * h * phase));
+            }
+            lp = 0.7f * lp + 0.3f * nd (rng);
+            out.push_back ((float) (env * amp * ((1.0 - 0.5 * breath) * v + breath * 0.08 * lp)));
+        }
+        for (int i = 0; i < (int) (0.25 * sr); ++i) out.push_back (0);
+    }
+    return out;
+}
+
+static void tailTest()
+{
+    std::printf ("==== colas que se desvanecen ====\n");
+    for (double sr : { 44100.0, 48000.0 })
+    {
+        std::vector<std::pair<double,double>> truth;
+        auto audio = synthTails (sr, truth);
+        AnalysisData a; PitchAnalyzer::analyze (audio.data(), (int64_t) audio.size(), sr, a);
+        std::printf ("sr %.0f: %zu notas (esperado 4)\n", sr, a.notes.size());
+        for (size_t i = 0; i < a.notes.size(); ++i)
+        {
+            const double s = a.frameToSeconds (a.notes[i].startFrame), e = a.frameToSeconds (a.notes[i].endFrame);
+            double ts = 0, te = 0; for (auto& t : truth) if (s >= t.first - 0.1 && s < t.second) { ts = t.first; te = t.second; }
+            std::printf ("  nota %s: %.3f-%.3f s (real %.3f-%.3f) -> cubre %.0f %%, final cortado %.0f ms\n",
+                         noteName ((int) std::lround (a.notes[i].centerMidi)).c_str(), s, e, ts, te,
+                         100.0 * (std::min (e, te) - std::max (s, ts)) / (te - ts), 1000.0 * (te - e));
+        }
+    }
+}
+
 int main()
 {
+    tailTest();
     for (double sr : { 44100.0, 48000.0, 96000.0 })
     {
         std::printf ("==== sr %.0f ====\n", sr);

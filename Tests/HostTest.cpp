@@ -3,6 +3,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/Engine/PitchAnalyzer.h"
+#include "../Source/Engine/PsolaRenderer.h"
 #include <random>
 
 using namespace juce;
@@ -140,6 +141,60 @@ int main()
     maxDiff = 0; for (size_t i = 0; i < vocal.size(); ++i) maxDiff = std::max (maxDiff, std::abs (outOff[i] - vocal[i]));
     std::printf ("Corrections OFF = original: diferencia máx %g\n", maxDiff);
     proc->apvts.getParameter ("corrections")->setValueNotifyingHost (1.0f);
+
+    // 4b) Reproducción interna con FL detenido: PLAY desde la mitad, y escuchar una nota en loop
+    {
+        ph.playing = false;
+        const int64 from = songPos + 48000;
+        proc->startPreview (from, -1, false);
+        std::vector<float> silence (vocal.size() - 48000, 0.0f);
+        auto pv = play (*proc, ph, silence, 0, block);
+        // tras el fundido de entrada (8 ms) debe ser igual al render
+        maxDiff = 0; for (size_t i = 1000; i < pv.size() - 2000; ++i) maxDiff = std::max (maxDiff, std::abs (pv[i] - out1[48000 + i]));
+        std::printf ("PLAY interno (FL detenido) = render corregido: diferencia máx %g, sigue sonando al final: %s\n", maxDiff, proc->isPreviewing() ? "sí" : "no (terminó)");
+
+        const auto& nt = an->notes[2];
+        const int64 ns = an->startSample + (int64) nt.startFrame * an->hop - an->hop / 2, ne = an->startSample + (int64) nt.endFrame * an->hop - an->hop / 2;
+        proc->startPreview (ns, ne, true);
+        auto loopOut = play (*proc, ph, std::vector<float> ((size_t) (3 * (ne - ns)), 0.0f), 0, block);
+        const size_t L = (size_t) (ne - ns);
+        maxDiff = 0; for (size_t i = 1000; i < L - 500; ++i) maxDiff = std::max (maxDiff, std::abs (loopOut[i + L] - loopOut[i + 2 * L]));
+        std::printf ("Escuchar nota en loop: repeticiones idénticas (dif %g), suena: %s\n", maxDiff, proc->isPreviewing() ? "sí" : "no");
+        proc->stopPreview();
+        auto tail = play (*proc, ph, std::vector<float> (4096, 0.0f), 0, block);
+        float lastAbs = 0; for (size_t i = 2048; i < tail.size(); ++i) lastAbs = std::max (lastAbs, std::abs (tail[i]));
+        std::printf ("STOP: se detiene con fundido (nivel tras 40 ms: %g), activo: %s\n", lastAbs, proc->isPreviewing() ? "sí" : "no");
+
+        // Si FL empieza a reproducir, la reproducción interna se corta
+        proc->startPreview (songPos, -1, false);
+        play (*proc, ph, std::vector<float> (2048, 0.0f), 0, block);
+        ph.playing = true;
+        play (*proc, ph, std::vector<float> (vocal.begin(), vocal.begin() + 2048), songPos, block);
+        std::printf ("Al dar play en FL se corta la interna: %s\n", proc->isPreviewing() ? "NO" : "sí");
+    }
+
+    // 4c) Render parcial al editar una nota: el resto del audio no cambia
+    {
+        auto e = proc->getEdits();
+        e[0].shift += 1.0f;
+        auto t0 = Time::getMillisecondCounterHiRes();
+        proc->setEdits (e, false);
+        Thread::sleep (30); while (proc->uiRendering.load()) Thread::sleep (2);
+        Thread::sleep (150);
+        auto t1 = Time::getMillisecondCounterHiRes();
+        auto outE = play (*proc, ph, vocal, songPos, block);
+        // fuera de la nota 0 (+ margen) debe coincidir con el render anterior
+        const size_t endN0 = (size_t) ((an->notes[0].endFrame) * an->hop + (int) (0.2 * sr));
+        maxDiff = 0; for (size_t i = endN0; i < outE.size(); ++i) maxDiff = std::max (maxDiff, std::abs (outE[i] - out1[i]));
+        // sin clicks: el salto máximo entre muestras no supera al del render completo
+        std::vector<float> full; pf::PsolaRenderer::render (*proc->getAnalysis(), e, full);
+        float jp = 0, jf = 0; for (size_t i = 1; i < full.size(); ++i) { jp = std::max (jp, std::abs (outE[i] - outE[i-1])); jf = std::max (jf, std::abs (full[i] - full[i-1])); }
+        pf::AnalysisData chk; pf::PitchAnalyzer::analyze (outE.data(), (int64_t) outE.size(), sr, chk);
+        std::printf ("Render parcial: resto sin cambios (dif %g), salto máx entre muestras %.4f (render completo %.4f), 1.ª nota ahora %s, listo en ~%.0f ms\n",
+                     maxDiff, jp, jf, pf::noteName ((int) std::lround (chk.notes[0].centerMidi)).c_str(), t1 - t0 - 150);
+        e[0].shift -= 1.0f; proc->setEdits (e, false);
+        Thread::sleep (30); while (proc->uiRendering.load()) Thread::sleep (2); Thread::sleep (150);
+    }
 
     // 5) Deshacer / rehacer
     const bool undone = proc->undo();

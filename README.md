@@ -10,7 +10,12 @@ FL Studio no soporta ARA, así que Vocal Tune usa **modo captura** (como el "Tra
 2. Usa **modo Song** y deja el clip de audio en su lugar.
 3. Pulsa **CAPTURE** y reproduce la parte de la voz que quieres editar. Puedes capturar por tramos: cada vez que pulses CAPTURE y reproduzcas otra parte, se agrega a lo ya capturado (y tus ediciones se conservan).
 4. Pulsa **STOP CAPTURE**. Vocal Tune analiza el audio y muestra las notas.
-5. Edita. Al reproducir, en la zona capturada suena la versión corregida.
+5. Edita y escucha:
+   - **PLAY** (o la barra espaciadora) reproduce la voz corregida dentro del plugin, **sin darle play a FL**. Haz clic en la regla de tiempo para elegir desde dónde suena.
+   - Con **LISTEN** activado, al hacer clic en una nota la escuchas en loop mientras la mantienes, así oyes el cambio mientras la arrastras.
+   - Al reproducir en FL, en la zona capturada suena la versión corregida.
+
+> Para que PLAY funcione con FL detenido, el mixer debe seguir procesando: si usas *Smart disable* en ese canal, desactívalo.
 
 > Si mueves el clip en la playlist, cambias el sample rate o editas el audio original, vuelve a capturar (CLEAR → CAPTURE).
 
@@ -20,12 +25,14 @@ FL Studio no soporta ARA, así que Vocal Tune usa **modo captura** (como el "Tra
 |---|---|
 | **CAPTURE / STOP CAPTURE** | Graba lo que reproduce el DAW / termina y analiza |
 | **CLEAR** | Borra el audio capturado y todas las ediciones |
+| **PLAY / STOP** | Reproduce dentro del plugin con FL detenido (barra espaciadora). Clic en la regla = punto de inicio |
+| **LISTEN** | Al hacer clic en una nota se escucha en loop mientras la mantienes |
 | **UNDO / REDO** | Deshacer / rehacer (también Ctrl+Z / Ctrl+Shift+Z) |
 | **CORRECTIONS** | A/B: encendido = voz corregida, apagado = original |
 | **KEY / Scale** | Tonalidad y escala para el ajuste, el doble clic y CORRECT |
 | **SNAP** | Al arrastrar, la nota cae en notas de la escala (mantén Alt para moverla libre) |
 | **CENTER %** | Cuánto se lleva el centro de cada nota a la nota de la escala más cercana |
-| **DRIFT %** | Cuánto se aplana el vibrato y las desviaciones dentro de cada nota |
+| **DRIFT %** | Cuánto se aplana el vibrato dentro de cada nota (0 % por defecto: suena natural). No toca las entradas/salidas de la nota |
 | **CORRECT** | Aplica CENTER y DRIFT a las notas seleccionadas (o a todas si no hay selección) |
 | **RESET** | Devuelve las notas seleccionadas (o todas) al original |
 
@@ -40,8 +47,8 @@ FL Studio no soporta ARA, así que Vocal Tune usa **modo captura** (como el "Tra
 ## Cómo funciona
 
 - **Captura** (`Source/CaptureStore.h`): graba en mono, indexado por la posición de reproducción del host, en bloques reservados de antemano (el hilo de audio nunca pide memoria). Hasta 30 minutos de audio.
-- **Análisis** (`Source/Engine/PitchAnalyzer.cpp`): YIN calculado con FFT (ventana de ~40 ms, salto de ~5 ms), corrección de errores de octava y segmentación en notas por cambios sostenidos de altura y por caídas de energía.
-- **Render** (`Source/Engine/PsolaRenderer.cpp`): TD-PSOLA. Ubica un grano por ciclo glotal y lo re-espacia según la nueva altura. Por eso los formantes se mantienen. Solo procesa las notas editadas y mezcla con el original en los bordes.
+- **Análisis** (`Source/Engine/PitchAnalyzer.cpp`): YIN calculado con FFT (ventana de ~40 ms, salto de ~5 ms) con seguimiento de la nota en curso, para no cortar los finales que se apagan o tienen aire. Corrige errores de octava y segmenta en notas por cambios sostenidos de altura y por caídas de energía.
+- **Render** (`Source/Engine/PsolaRenderer.cpp`): TD-PSOLA. Las marcas de ciclo se ubican por similitud de forma de onda, ciclo a ciclo. Cada grano se re-espacia según la nueva altura, con ventanas sin huecos al bajar el tono, así los formantes se mantienen. Las transiciones entre notas duran ~70 ms y siguen la forma original. Solo re-procesa las notas que cambian y mezcla con el original en los bordes.
 - El audio capturado se guarda **dentro del proyecto de FL Studio** (FLAC 24 bits), junto con las ediciones.
 
 ## Limitaciones de esta versión
@@ -64,6 +71,7 @@ Pruebas (Linux/macOS):
 ```bash
 cmake --build build --target EngineTest && ./build/EngineTest       # motor: análisis + render
 cmake --build build --target HostTest && ./build/HostTest_artefacts/Release/HostTest   # simula un DAW
+g++ -O2 -std=c++17 Tests/QualityTest.cpp Source/Engine/*.cpp -o qt && ./qt               # calidad del cambio de altura
 ```
 
 ## Instalar

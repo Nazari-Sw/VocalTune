@@ -43,7 +43,8 @@ private:
     juce::TextButton captureButton { "CAPTURE" }, clearButton { "CLEAR" },
                      undoButton { "UNDO" }, redoButton { "REDO" },
                      snapButton { "SNAP" }, correctButton { "CORRECT" }, resetButton { "RESET" },
-                     correctionsButton { "CORRECTIONS" };
+                     correctionsButton { "CORRECTIONS" },
+                     playButton { "PLAY" }, listenButton { "LISTEN" };
     juce::ComboBox keyBox, scaleBox;
     juce::Slider centerSlider, driftSlider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> correctionsAttachment;

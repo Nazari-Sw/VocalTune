@@ -52,6 +52,7 @@ void VocalTuneAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     hostSampleRate = sampleRate;
     monoScratch.assign ((size_t) jmax (samplesPerBlock, 4096), 0.0f);
     wetSmoother.reset (sampleRate, 0.02);
+    previewGain.reset (sampleRate, 0.008);
     wetSmoother.setCurrentAndTargetValue (correctionsParam->load() > 0.5f ? 1.0f : 0.0f);
 }
 
@@ -71,9 +72,8 @@ void VocalTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuff
             playing = pos->getIsPlaying();
             if (auto t = pos->getTimeInSamples()) { time = *t; hasTime = true; }
         }
-    uiPlaying = playing;
+    uiHostPlaying = playing;
     uiNoTimeInfo = ! hasTime;
-    if (hasTime) uiPlayheadSample = time;
 
     // Toma la última versión renderizada (sin bloquear el hilo de audio)
     {
@@ -81,6 +81,72 @@ void VocalTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuff
         if (lock.isLocked() && audioThreadRendered != published)
             audioThreadRendered = published;
     }
+
+    const Rendered* r = audioThreadRendered.get();
+    const bool srOk = r != nullptr && std::abs (r->sampleRate - hostSampleRate.load()) < 1.0;
+    uiSampleRateMismatch = r != nullptr && ! srOk;
+    wetSmoother.setTargetValue (correctionsParam->load() > 0.5f ? 1.0f : 0.0f);
+
+    //--------------------------------------------------------------------------
+    // Reproducción interna (botón PLAY / escuchar nota): suena con FL detenido
+    switch (previewCommand.exchange (0))
+    {
+        case 1:
+            if (srOk)
+            {
+                const int64_t size = (int64_t) r->data.size();
+                previewStart = jlimit<int64_t> (r->start, r->start + size, previewReqStart.load());
+                const int64_t reqEnd = previewReqEnd.load();
+                previewEnd = reqEnd < 0 ? r->start + size : jlimit<int64_t> (previewStart, r->start + size, reqEnd);
+                previewPos = previewStart;
+                previewLoop = previewReqLoop.load();
+                previewActive = true;
+                previewStopping = false;
+                previewGain.setCurrentAndTargetValue (0.0f);
+                previewGain.setTargetValue (1.0f);
+            }
+            break;
+        case 2:
+            if (previewActive) { previewStopping = true; previewGain.setTargetValue (0.0f); }
+            break;
+        default: break;
+    }
+
+    if (previewActive && (playing || ! srOk || captureArmed.load()))
+        previewActive = false;   // FL toma el control
+
+    if (previewActive)
+    {
+        buffer.clear();
+        const auto& dry = r->source->audio;
+        const int64_t size = (int64_t) r->data.size();
+        for (int i = 0; i < n; ++i)
+        {
+            if (previewPos >= previewEnd)
+            {
+                if (previewLoop && ! previewStopping && previewEnd > previewStart) previewPos = previewStart;
+                else if (! previewStopping) { previewStopping = true; previewGain.setTargetValue (0.0f); }
+            }
+            const float g = previewGain.getNextValue();
+            const float wg = wetSmoother.getNextValue();
+            const int64_t idx = previewPos - r->start;
+            if (previewPos < previewEnd && idx >= 0 && idx < size && idx < (int64_t) dry.size())
+            {
+                const float d = dry[(size_t) idx];
+                const float v = (d + (r->data[(size_t) idx] - d) * wg) * g;
+                for (int ch = 0; ch < numOut; ++ch) buffer.getWritePointer (ch)[i] = v;
+            }
+            if (previewPos < previewEnd) ++previewPos;
+        }
+        if (previewStopping && ! previewGain.isSmoothing()) previewActive = false;
+        uiPlayheadSample = previewPos;
+        uiPreviewing = previewActive;
+        uiPlaying = true;
+        return;
+    }
+    uiPreviewing = false;
+    uiPlaying = playing;
+    if (hasTime) uiPlayheadSample = time;
 
     //--------------------------------------------------------------------------
     // Captura: graba en mono lo que reproduce el DAW, en su posición del timeline
@@ -110,13 +176,7 @@ void VocalTuneAudioProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuff
     }
 
     //--------------------------------------------------------------------------
-    // Reproducción: reemplaza la señal por la versión corregida dentro de la zona capturada
-    const Rendered* r = audioThreadRendered.get();
-    const bool srOk = r != nullptr && std::abs (r->sampleRate - hostSampleRate.load()) < 1.0;
-    uiSampleRateMismatch = r != nullptr && ! srOk;
-
-    wetSmoother.setTargetValue (correctionsParam->load() > 0.5f ? 1.0f : 0.0f);
-
+    // Reproducción de FL: reemplaza la señal por la versión corregida dentro de la zona capturada
     if (! (playing && hasTime && srOk))
     {
         wetSmoother.skip (n);
@@ -158,6 +218,21 @@ void VocalTuneAudioProcessor::startCapture()
     captureArmed = true;
     status = Status::capturing;
     notify();
+}
+
+void VocalTuneAudioProcessor::startPreview (int64_t fromSample, int64_t toSample, bool loop)
+{
+    if (captureArmed) return;
+    previewReqStart = fromSample;
+    previewReqEnd = toSample;
+    previewReqLoop = loop;
+    previewCommand = 1;
+    uiPreviewing = true;
+}
+
+void VocalTuneAudioProcessor::stopPreview()
+{
+    previewCommand = 2;
 }
 
 void VocalTuneAudioProcessor::stopCapture()
@@ -399,6 +474,8 @@ void VocalTuneAudioProcessor::runRender()
 
     if (a == nullptr)
     {
+        lastRendered = nullptr;
+        lastRenderedEdits.clear();
         publish (nullptr);
         return;
     }
@@ -406,11 +483,55 @@ void VocalTuneAudioProcessor::runRender()
     Rendered::Ptr r (new Rendered());
     r->start = a->startSample;
     r->sampleRate = a->sampleRate;
+    r->source = a;
 
     uiRendering = true;
-    const bool ok = pf::PsolaRenderer::render (*a, e, r->data, &cancelWork);
+    bool ok = false;
+    if (lastRendered != nullptr && lastRendered->source == a && lastRenderedEdits.size() == e.size())
+    {
+        // Render parcial: solo las notas que cambiaron (más un margen para las transiciones)
+        int64_t lo = INT64_MAX, hi = -1;
+        for (size_t i = 0; i < e.size(); ++i)
+            if (e[i] != lastRenderedEdits[i])
+            {
+                lo = jmin (lo, (int64_t) a->notes[i].startFrame * a->hop);
+                hi = jmax (hi, (int64_t) a->notes[i].endFrame * a->hop);
+            }
+        if (hi < 0) { uiRendering = false; return; }   // nada cambió
+
+        // Extiende el tramo sobre notas vecinas corregidas (antes o ahora) que lo toquen, para que
+        // los bordes caigan donde no hay corrección y el empalme con el render anterior sea perfecto.
+        const int64_t gap = (int64_t) (0.12 * a->sampleRate);
+        for (bool grew = true; grew;)
+        {
+            grew = false;
+            for (size_t i = 0; i < e.size(); ++i)
+            {
+                if (e[i].isDefault() && lastRenderedEdits[i].isDefault()) continue;
+                const int64_t s0 = (int64_t) a->notes[i].startFrame * a->hop, s1 = (int64_t) a->notes[i].endFrame * a->hop;
+                if (s1 + gap >= lo && s0 - gap <= hi && (s0 < lo || s1 > hi))
+                {
+                    lo = jmin (lo, s0); hi = jmax (hi, s1);
+                    grew = true;
+                }
+            }
+        }
+        const int64_t margin = (int64_t) (0.15 * a->sampleRate);
+        r->data = lastRendered->data;
+        ok = pf::PsolaRenderer::renderRange (*a, e, r->data, lo - margin, hi + margin, &cancelWork);
+    }
+    else
+    {
+        ok = pf::PsolaRenderer::render (*a, e, r->data, &cancelWork);
+    }
     uiRendering = false;
-    if (ok) publish (r);
+
+    if (ok)
+    {
+        lastRendered = r;
+        lastRenderedEdits = e;
+        publish (r);
+    }
 }
 
 void VocalTuneAudioProcessor::publish (Rendered::Ptr r)

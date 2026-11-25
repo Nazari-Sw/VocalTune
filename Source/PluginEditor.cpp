@@ -65,6 +65,15 @@ void pfui::LookAndFeel::drawButtonText (Graphics& g, TextButton& b, bool, bool)
         g.drawText (b.getButtonText(), r.withTrimmedRight (6), Justification::centred);
         return;
     }
+    if (b.getProperties()["play"])
+    {
+        const bool stop = b.getToggleState();
+        auto icon = r.removeFromLeft (r.getHeight()).toFloat().withSizeKeepingCentre (10.0f, 10.0f).translated (8.0f, 0.0f);
+        if (stop) g.fillRect (icon.reduced (0.5f));
+        else { Path p; p.addTriangle (icon.getX(), icon.getY(), icon.getRight(), icon.getCentreY(), icon.getX(), icon.getBottom()); g.fillPath (p); }
+        g.drawText (b.getButtonText(), r.withTrimmedRight (6), Justification::centred);
+        return;
+    }
     g.drawText (b.getButtonText(), r, Justification::centred);
 }
 
@@ -153,6 +162,14 @@ VocalTuneAudioProcessorEditor::VocalTuneAudioProcessorEditor (VocalTuneAudioProc
                                       ModalCallbackFunction::create ([this] (int r) { if (r == 1) proc.clearAll(); }));
     };
 
+    playButton.getProperties().set ("play", true);
+    playButton.setTooltip ("Play the corrected vocal inside the plugin (Space). Click the time ruler to choose where it starts.");
+    playButton.onClick = [this] { noteEditor.togglePlay(); };
+    listenButton.setClickingTogglesState (true);
+    listenButton.setToggleState (true, dontSendNotification);
+    listenButton.setTooltip ("Hear a note while you click and drag it");
+    listenButton.onClick = [this] { noteEditor.listenOnClick = listenButton.getToggleState(); };
+
     undoButton.onClick = [this] { noteEditor.undo(); };
     redoButton.onClick = [this] { noteEditor.redo(); };
     undoButton.setTooltip ("Undo (Ctrl+Z)");
@@ -184,7 +201,7 @@ VocalTuneAudioProcessorEditor::VocalTuneAudioProcessorEditor (VocalTuneAudioProc
         s->setTextValueSuffix (" %");
     }
     centerSlider.setValue (100.0, dontSendNotification);
-    driftSlider.setValue (50.0, dontSendNotification);
+    driftSlider.setValue (0.0, dontSendNotification);
     centerSlider.setTooltip ("How much each note's center moves to the nearest scale note");
     driftSlider.setTooltip ("How much vibrato and pitch drift is flattened");
 
@@ -198,7 +215,7 @@ VocalTuneAudioProcessorEditor::VocalTuneAudioProcessorEditor (VocalTuneAudioProc
     correctionsButton.setTooltip ("A/B: hear the corrected vocal (on) or the original (off)");
     correctionsAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "corrections", correctionsButton);
 
-    for (auto* c : std::initializer_list<Component*> { &captureButton, &clearButton, &undoButton, &redoButton,
+    for (auto* c : std::initializer_list<Component*> { &captureButton, &clearButton, &playButton, &listenButton, &undoButton, &redoButton,
                                                        &keyBox, &scaleBox, &snapButton, &correctButton, &resetButton,
                                                        &correctionsButton })
         addAndMakeVisible (c);
@@ -225,7 +242,10 @@ void VocalTuneAudioProcessorEditor::updateCaptureButton()
     captureButton.setEnabled (st != Status::analyzing);
 
     const bool ready = st == Status::ready;
-    for (auto* c : std::initializer_list<Component*> { &undoButton, &redoButton, &correctButton, &resetButton })
+    const bool previewing = proc.isPreviewing();
+    playButton.setButtonText (previewing ? "STOP" : "PLAY");
+    playButton.setToggleState (previewing, dontSendNotification);
+    for (auto* c : std::initializer_list<Component*> { &undoButton, &redoButton, &correctButton, &resetButton, &playButton })
         c->setEnabled (ready);
     clearButton.setEnabled (st != Status::empty);
 
@@ -303,7 +323,7 @@ void VocalTuneAudioProcessorEditor::paint (Graphics& g)
     // Barra de herramientas
     g.setColour (colours::text);
     g.setFont (makeFont (13.0f, true));
-    g.drawText (statusText, Rectangle<int> (clearButton.getRight() + 16, 84, 360, 32), Justification::centredLeft);
+    g.drawText (statusText, Rectangle<int> (listenButton.getRight() + 16, 84, jmax (0, undoButton.getX() - listenButton.getRight() - 24), 32), Justification::centredLeft);
 
     g.setColour (colours::textDim);
     g.setFont (makeFont (11.5f, true));
@@ -336,7 +356,7 @@ void VocalTuneAudioProcessorEditor::paint (Graphics& g)
     }
     else
     {
-        g.drawText (String::fromUTF8 ("Drag notes up/down \xc2\xb7 Alt = no snap \xc2\xb7 Double-click = snap to scale \xc2\xb7 Ctrl+wheel = zoom"),
+        g.drawText (String::fromUTF8 ("Space = play \xc2\xb7 Click ruler = play from there \xc2\xb7 Drag notes \xc2\xb7 Alt = no snap \xc2\xb7 Double-click = snap \xc2\xb7 Ctrl+wheel = zoom"),
                     footer, Justification::centredRight);
     }
 }
@@ -349,6 +369,8 @@ void VocalTuneAudioProcessorEditor::resized()
     int y = 84, h = 32;
     captureButton.setBounds (20, y, 140, h);
     clearButton.setBounds (168, y, 70, h);
+    playButton.setBounds (254, y, 84, h);
+    listenButton.setBounds (344, y, 76, h);
     correctionsButton.setBounds (w - 20 - 130, y, 130, h);
     redoButton.setBounds (correctionsButton.getX() - 16 - 64, y, 64, h);
     undoButton.setBounds (redoButton.getX() - 6 - 64, y, 64, h);

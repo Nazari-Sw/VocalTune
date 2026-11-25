@@ -231,6 +231,14 @@ void NoteEditor::paint (Graphics& g)
             g.drawVerticalLine ((int) px, (float) plot.getY(), (float) plot.getBottom());
         }
 
+        if (data != nullptr && playCursor >= 0.0)
+        {
+            const float cx = xForTime (playCursor);
+            g.setColour (colours::purple.brighter (0.3f).withAlpha (0.8f));
+            const float dash[] = { 3.0f, 3.0f };
+            g.drawDashedLine (Line<float> (cx, (float) plot.getY(), cx, (float) plot.getBottom()), dash, 2, 1.0f);
+        }
+
         if (rubberBanding)
         {
             g.setColour (colours::teal.withAlpha (0.12f));
@@ -341,7 +349,7 @@ void NoteEditor::paintNotes (Graphics& g, Rectangle<int> plot)
             const auto& fr = data->frames[(size_t) f];
             if (! fr.voiced) { penDown = false; continue; }
             const float x = xForTime (frameTime (f));
-            const float y = yForMidi (pf::targetMidi (fr, nt, e));
+            const float y = yForMidi (pf::targetMidiAt (*data, edits, f));
             if (! penDown) { curve.startNewSubPath (x, y); penDown = true; }
             else curve.lineTo (x, y);
         }
@@ -419,6 +427,17 @@ void NoteEditor::paintRuler (Graphics& g)
                                                                : String ((int) std::lround (secs)).paddedLeft ('0', 2));
         g.setColour (colours::textDim);
         g.drawText (label, Rectangle<float> (x + 3.0f, 2.0f, 70.0f, (float) rulerHeight - 6.0f), Justification::centredLeft);
+    }
+
+    // Cursor de inicio de PLAY
+    if (playCursor >= 0.0)
+    {
+        const float cx = xForTime (playCursor);
+        Path flag;
+        flag.addTriangle (cx, 3.0f, cx + 9.0f, 8.0f, cx, 13.0f);
+        g.setColour (colours::purple.brighter (0.3f));
+        g.fillPath (flag);
+        g.drawVerticalLine ((int) cx, 3.0f, (float) rulerHeight);
     }
 
     // Marca del cursor
@@ -509,7 +528,18 @@ void NoteEditor::pushEdits (bool undoable)
 void NoteEditor::mouseDown (const MouseEvent& e)
 {
     grabKeyboardFocus();
-    if (data == nullptr || ! plotArea().contains (e.getPosition())) return;
+    if (data == nullptr) return;
+
+    // Clic en la regla: elige desde dónde suena PLAY
+    if (e.y < rulerHeight && e.x >= keyboardWidth)
+    {
+        playCursor = timeForX (e.position.x);
+        if (proc.isPreviewing())
+            proc.startPreview ((int64_t) std::llround (playCursor * data->sampleRate), -1, false);
+        repaint();
+        return;
+    }
+    if (! plotArea().contains (e.getPosition())) return;
 
     const int hit = noteAt (e.position);
     const bool additive = e.mods.isShiftDown() || e.mods.isCommandDown();
@@ -533,6 +563,13 @@ void NoteEditor::mouseDown (const MouseEvent& e)
             dragStartY = e.position.y;
             dragStartEdits = edits;
             dragChanged = false;
+        }
+
+        // Escuchar la nota (en loop mientras se mantiene el clic, así se oye el cambio al arrastrar)
+        if (listenOnClick && ! proc.uiHostPlaying.load())
+        {
+            proc.startPreview (noteStartSample (hit), noteEndSample (hit), true);
+            auditioning = true;
         }
         setInfoForNote (hit);
     }
@@ -591,6 +628,7 @@ void NoteEditor::mouseDrag (const MouseEvent& e)
 
 void NoteEditor::mouseUp (const MouseEvent&)
 {
+    if (auditioning) { proc.stopPreview(); auditioning = false; }
     dragNote = -1;
     if (rubberBanding) { rubberBanding = false; repaint(); }
 }
@@ -668,6 +706,7 @@ bool NoteEditor::keyPressed (const KeyPress& k)
     if (k == KeyPress ('z', ModifierKeys::commandModifier | ModifierKeys::shiftModifier, 0)
         || k == KeyPress ('y', ModifierKeys::commandModifier, 0)) { redo(); return true; }
     if (k == KeyPress::escapeKey) { selection.clear(); repaint(); return true; }
+    if (k == KeyPress::spaceKey) { togglePlay(); return true; }
 
     if ((k.getKeyCode() == KeyPress::upKey || k.getKeyCode() == KeyPress::downKey) && ! selection.empty() && data != nullptr)
     {
@@ -729,4 +768,39 @@ bool NoteEditor::redo()
     if (! proc.redo()) return false;
     reload();
     return true;
+}
+
+//==============================================================================
+int64_t NoteEditor::noteStartSample (int n) const
+{
+    const auto& nt = data->notes[(size_t) n];
+    return data->startSample + (int64_t) nt.startFrame * data->hop - data->hop / 2;
+}
+
+int64_t NoteEditor::noteEndSample (int n) const
+{
+    const auto& nt = data->notes[(size_t) n];
+    return data->startSample + (int64_t) nt.endFrame * data->hop - data->hop / 2;
+}
+
+void NoteEditor::togglePlay()
+{
+    if (proc.isPreviewing()) { proc.stopPreview(); return; }
+    if (data == nullptr || proc.uiHostPlaying.load()) return;
+
+    const double t0 = (double) data->startSample / data->sampleRate;
+    const double t1 = t0 + data->lengthSeconds();
+    double from = playCursor;
+    if (from < t0 || from >= t1)
+    {
+        // Sin cursor: desde la primera nota seleccionada, o desde el inicio de la captura
+        from = t0;
+        if (! selection.empty())
+        {
+            int first = selection.front();
+            for (int i : selection) first = jmin (first, i);
+            from = (double) noteStartSample (first) / data->sampleRate;
+        }
+    }
+    proc.startPreview ((int64_t) std::llround (from * data->sampleRate), -1, false);
 }

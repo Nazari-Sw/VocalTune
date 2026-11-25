@@ -23,6 +23,10 @@ public:
     bool hasSelection() const { return ! selection.empty(); }
 
     bool snapEnabled = true;
+    bool listenOnClick = true;     // al hacer clic en una nota, se escucha (en loop mientras se mantiene)
+
+    /** PLAY/STOP de la reproducción interna, desde el cursor de inicio. */
+    void togglePlay();
     std::function<void (const juce::String&)> onInfoChanged;   // texto informativo para el pie
 
     void paint (juce::Graphics&) override;
@@ -91,6 +95,10 @@ private:
     std::vector<int> rubberBaseSelection;
 
     int64_t lastPlayhead = -1;
+    double playCursor = -1.0;      // segundos del timeline donde empieza PLAY (-1 = inicio de la captura)
+    bool auditioning = false;
+    int64_t noteStartSample (int n) const;
+    int64_t noteEndSample (int n) const;
     bool lastAnalyzing = false;
     float lastProgress = -1.0f;
 

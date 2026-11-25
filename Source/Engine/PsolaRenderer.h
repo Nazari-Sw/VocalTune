@@ -17,5 +17,14 @@ public:
     static bool render (const AnalysisData& data, const std::vector<NoteEdit>& edits,
                         std::vector<float>& output,
                         const std::atomic<bool>* cancel = nullptr);
+
+    /** Render parcial: solo recalcula [rangeStart, rangeEnd) (muestras). `output` debe traer el
+        render anterior completo (o el audio original); fuera del rango no se toca. */
+    static bool renderRange (const AnalysisData& data, const std::vector<NoteEdit>& edits,
+                             std::vector<float>& output, int64_t rangeStart, int64_t rangeEnd,
+                             const std::atomic<bool>* cancel = nullptr);
+
+    /** Ubica las marcas de ciclo (se llama al final del análisis). */
+    static void computeMarks (AnalysisData& data);
 };
 } // namespace pf

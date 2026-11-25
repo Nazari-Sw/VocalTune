@@ -1,5 +1,6 @@
 #include "PitchAnalyzer.h"
 #include "FFT.h"
+#include "PsolaRenderer.h"
 
 #include <algorithm>
 #include <numeric>
@@ -42,6 +43,35 @@ bool PitchAnalyzer::analyze (const float* audio, int64_t numSamples, double samp
     std::vector<std::complex<float>> z ((size_t) N);
     std::vector<float> buf ((size_t) W), cum ((size_t) W + 1), d ((size_t) half + 1), cmnd ((size_t) half + 1);
 
+    // Nivel de cada cuadro (pasada rápida) para las puertas relativas al máximo
+    const auto frameRmsDb = [&] (int k)
+    {
+        double e = 0.0; int c = 0;
+        for (int64_t i = (int64_t) k * hop - hop; i < (int64_t) k * hop + hop; ++i)
+            if (i >= 0 && i < numSamples) { e += (double) audio[i] * audio[i]; ++c; }
+        const double rms = c > 0 ? std::sqrt (e / (2.0 * hop)) : 0.0;
+        return rms > 1.0e-6 ? (float) (20.0 * std::log10 (rms)) : -120.0f;
+    };
+    float maxDb = -120.0f;
+    for (int k = 0; k < numFrames; ++k) maxDb = std::max (maxDb, frameRmsDb (k));
+    const float strongGate = std::max (st.gateDb, maxDb - st.relGateDb);
+    const float trackGate  = std::max (st.gateDb - st.trackExtraDb, maxDb - st.relGateDb - st.trackExtraDb);
+
+    // Mínimo local de la CMND cerca de un período esperado (para seguir la nota anterior)
+    const auto localMin = [&] (float expectedTau, int& bestTau)
+    {
+        const int lo = std::max (tauMin, (int) std::floor (expectedTau * 0.94f));
+        const int hi = std::min (tauMax, (int) std::ceil (expectedTau * 1.06f));
+        bestTau = -1;
+        float v = 2.0f;
+        for (int tau = lo; tau <= hi; ++tau)
+            if (cmnd[(size_t) tau] < v) { v = cmnd[(size_t) tau]; bestTau = tau; }
+        return v;
+    };
+
+    // Estimación "cruda" de YIN (sin seguimiento) de cada cuadro: sirve de ancla de octava
+    std::vector<float> rawMidi ((size_t) numFrames, 0.0f), rawCmnd ((size_t) numFrames, 1.0f);
+
     for (int k = 0; k < numFrames; ++k)
     {
         if (cancel != nullptr && cancel->load()) return false;
@@ -63,7 +93,8 @@ bool PitchAnalyzer::analyze (const float* audio, int64_t numSamples, double samp
         const float centreEnergy = cum[(size_t) (half + hop)] - cum[(size_t) (half - hop)];
         const float rms = std::sqrt (std::max (0.0f, centreEnergy) / (float) (2 * hop));
         fr.rmsDb = rms > 1.0e-6f ? 20.0f * std::log10 (rms) : -120.0f;
-        if (fr.rmsDb < st.gateDb) continue;
+        const Frame* prev = (k > 0 && out.frames[(size_t) k - 1].voiced) ? &out.frames[(size_t) k - 1] : nullptr;
+        if (fr.rmsDb < (prev != nullptr ? trackGate : strongGate)) continue;
 
         // Correlación cruzada r(tau) = sum_{j<half} x[j] x[j+tau] con una sola FFT compleja:
         // parte real = ventana completa, parte imaginaria = primera mitad.
@@ -110,7 +141,49 @@ bool PitchAnalyzer::analyze (const float* audio, int64_t numSamples, double samp
                 if (cmnd[(size_t) tau] < cmnd[(size_t) best]) best = tau;
         }
 
-        if (cmnd[(size_t) best] > st.voicedMaxCmnd) continue;
+        // Error típico de YIN: si el 2.º armónico domina (cae sobre el 1.er formante), el primer
+        // mínimo está en medio período. Si el doble del período es mucho más periódico, se usa ese.
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            const int dbl = 2 * best;
+            if (dbl + 2 > tauMax || cmnd[(size_t) best] < 0.04f) break;
+            int bd = dbl; for (int t = dbl - 2; t <= dbl + 2; ++t) if (cmnd[(size_t) t] < cmnd[(size_t) bd]) bd = t;
+            if (cmnd[(size_t) bd] < 0.5f * cmnd[(size_t) best]) best = bd; else break;
+        }
+
+        const bool strongOk = cmnd[(size_t) best] <= st.voicedMaxCmnd && fr.rmsDb >= strongGate;
+        if (fr.rmsDb >= strongGate)
+        {
+            rawMidi[(size_t) k] = hzToMidi ((float) sampleRate / (float) best);
+            rawCmnd[(size_t) k] = cmnd[(size_t) best];
+        }
+
+        if (prev != nullptr)
+        {
+            int trackTau = -1;
+            const float trackVal = localMin ((float) sampleRate / prev->f0, trackTau);
+            if (trackTau > 0)
+            {
+                if (strongOk)
+                {
+                    // Evita saltos de octava (y de octava + quinta): si el candidato es un múltiplo
+                    // o submúltiplo del período de la nota en curso y ese período sigue siendo
+                    // periódico, se queda con la nota.
+                    const float r = (float) best / (float) trackTau;
+                    const float q = r >= 1.0f ? r : 1.0f / r;
+                    const float n = std::round (q);
+                    if (n >= 2.0f && std::abs (q - n) < 0.06f * n && trackVal < st.trackMaxCmnd)
+                        best = trackTau;
+                }
+                else if (trackVal < st.trackMaxCmnd)
+                {
+                    best = trackTau;   // cola de la nota: más débil o con aire, pero misma altura
+                }
+                else continue;
+            }
+            else if (! strongOk) continue;
+        }
+        else if (! strongOk) continue;
 
         // Interpolación parabólica del mínimo
         float tauF = (float) best;
@@ -126,27 +199,28 @@ bool PitchAnalyzer::analyze (const float* audio, int64_t numSamples, double samp
         fr.voiced = true;
     }
 
-    // Puerta relativa al nivel máximo
-    float maxDb = -120.0f;
-    for (auto& fr : out.frames) maxDb = std::max (maxDb, fr.rmsDb);
-    for (auto& fr : out.frames)
-        if (fr.voiced && fr.rmsDb < maxDb - st.relGateDb) fr.voiced = false;
 
-    // Corrección de errores de octava contra la mediana local
+    // Corrección de octava: cada cuadro se lleva (por octavas u octava+quinta) a la mediana
+    // de las estimaciones crudas más confiables a su alrededor (~130 ms). Así un error al
+    // inicio de una nota no se arrastra por el seguimiento, y las colas siguen la nota.
     {
+        const int win = std::max (4, (int) std::lround (0.13 * sampleRate / hop));
         std::vector<float> fixedMidi ((size_t) numFrames);
+        std::vector<float> pool;
         for (int k = 0; k < numFrames; ++k)
         {
             fixedMidi[(size_t) k] = out.frames[(size_t) k].midi;
             if (! out.frames[(size_t) k].voiced) continue;
-            std::vector<float> win;
-            for (int j = std::max (0, k - 12); j <= std::min (numFrames - 1, k + 12); ++j)
-                if (out.frames[(size_t) j].voiced) win.push_back (out.frames[(size_t) j].midi);
-            const float med = medianOf (win);
-            float m = out.frames[(size_t) k].midi;
-            while (m - med > 8.0f)  m -= 12.0f;
-            while (med - m > 8.0f)  m += 12.0f;
-            fixedMidi[(size_t) k] = m;
+            pool.clear();
+            for (int j = std::max (0, k - win); j <= std::min (numFrames - 1, k + win); ++j)
+                if (rawCmnd[(size_t) j] < 0.12f) pool.push_back (rawMidi[(size_t) j]);
+            if (pool.size() < 5) continue;
+            const float med = medianOf (pool);
+            const float m = out.frames[(size_t) k].midi;
+            float bestM = m;
+            for (float off : { -24.0f, -19.02f, -12.0f, 12.0f, 19.02f, 24.0f })
+                if (std::abs (m + off - med) < std::abs (bestM - med)) bestM = m + off;
+            if (std::abs (bestM - med) < std::abs (m - med) - 3.0f) fixedMidi[(size_t) k] = bestM;
         }
         for (int k = 0; k < numFrames; ++k)
             if (out.frames[(size_t) k].voiced)
@@ -171,8 +245,10 @@ bool PitchAnalyzer::analyze (const float* audio, int64_t numSamples, double samp
             if (out.frames[(size_t) k].voiced) { out.frames[(size_t) k].midi = m[(size_t) k]; out.frames[(size_t) k].f0 = midiToHz (m[(size_t) k]); }
     }
 
-    if (progress != nullptr) progress->store (0.95f);
+    if (progress != nullptr) progress->store (0.93f);
     segment (out, st);
+    if (progress != nullptr) progress->store (0.96f);
+    PsolaRenderer::computeMarks (out);
     if (progress != nullptr) progress->store (1.0f);
     return true;
 }
@@ -311,6 +387,37 @@ void PitchAnalyzer::segment (AnalysisData& data, const Settings& st)
                 else          segs[s + 1].startFrame = segs[s].startFrame;
                 segs.erase (segs.begin() + (long) s);
                 merged = true;
+                break;
+            }
+        }
+
+        // Un tramo pegado a otro y a ~1 octava (u octava + quinta) de distancia es un error de
+        // octava del detector, no una nota nueva: se lleva a la octava del tramo más largo y se une.
+        for (bool changed = true; changed && segs.size() > 1;)
+        {
+            changed = false;
+            for (size_t i = 0; i + 1 < segs.size(); ++i)
+            {
+                auto& A = segs[i]; auto& Bs = segs[i + 1];
+                if (A.endFrame != Bs.startFrame) continue;
+                const float diff = segMedian (Bs) - segMedian (A);
+                float off = 0.0f;
+                bool found = false;
+                for (float o : { 12.0f, 19.02f, 24.0f })
+                    if (std::abs (std::abs (diff) - o) < 1.0f) { off = diff > 0 ? o : -o; found = true; }
+                if (! found) continue;
+                const bool fixB = (Bs.endFrame - Bs.startFrame) <= (A.endFrame - A.startFrame);
+                const int from = fixB ? Bs.startFrame : A.startFrame, to = fixB ? Bs.endFrame : A.endFrame;
+                const float shiftBy = fixB ? -off : off;
+                for (int j = from; j < to; ++j)
+                {
+                    frames[(size_t) j].midi += shiftBy;
+                    frames[(size_t) j].f0 = midiToHz (frames[(size_t) j].midi);
+                    sm[(size_t) (j - a)] += shiftBy;
+                }
+                A.endFrame = Bs.endFrame;
+                segs.erase (segs.begin() + (long) i + 1);
+                changed = true;
                 break;
             }
         }

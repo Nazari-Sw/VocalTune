@@ -42,6 +42,12 @@ public:
 
     Status getStatus() const noexcept { return status.load(); }
     void startCapture();
+
+    /** Reproducción interna (con FL detenido): desde/hasta en muestras del timeline del host.
+        toSample < 0 = hasta el final de lo capturado. Con loop, repite el tramo. */
+    void startPreview (int64_t fromSample, int64_t toSample, bool loop);
+    void stopPreview();
+    bool isPreviewing() const noexcept { return uiPreviewing.load(); }
     void stopCapture();
     void clearAll();
 
@@ -62,7 +68,9 @@ public:
 
     // Estado para la interfaz
     std::atomic<int64_t> uiPlayheadSample { 0 };
-    std::atomic<bool>    uiPlaying { false };
+    std::atomic<bool>    uiPlaying { false };      // el host o la reproducción interna están sonando
+    std::atomic<bool>    uiHostPlaying { false };  // solo el host
+    std::atomic<bool>    uiPreviewing { false };
     std::atomic<bool>    uiNoTimeInfo { false };
     std::atomic<bool>    uiSampleRateMismatch { false };
     std::atomic<bool>    uiCaptureOverflow { false };
@@ -81,6 +89,7 @@ private:
         int64_t start = 0;
         double sampleRate = 0.0;
         std::vector<float> data;
+        std::shared_ptr<const pf::AnalysisData> source;   // audio original (para A/B en la reproducción interna)
     };
 
     void run() override;   // hilo de fondo: reserva de memoria, análisis y render
@@ -127,6 +136,17 @@ private:
     Rendered::Ptr published;     // protegido por publishLock
     Rendered::Ptr audioThreadRendered;
     std::vector<Rendered::Ptr> keepAlive;   // solo hilo de fondo: evita liberar memoria en el hilo de audio
+    Rendered::Ptr lastRendered;             // solo hilo de fondo: para el render parcial
+    std::vector<pf::NoteEdit> lastRenderedEdits;
+
+    // Reproducción interna: pedidos del editor -> hilo de audio
+    std::atomic<int> previewCommand { 0 };      // 1 = empezar, 2 = parar
+    std::atomic<int64_t> previewReqStart { 0 }, previewReqEnd { -1 };
+    std::atomic<bool> previewReqLoop { false };
+    // Estado del hilo de audio
+    bool previewActive = false, previewStopping = false, previewLoop = false;
+    int64_t previewPos = 0, previewStart = 0, previewEnd = 0;
+    juce::LinearSmoothedValue<float> previewGain;
 
     std::atomic<float>* correctionsParam = nullptr;
     juce::LinearSmoothedValue<float> wetSmoother;

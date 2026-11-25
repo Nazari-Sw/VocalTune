@@ -51,6 +51,11 @@ struct AnalysisData
     std::vector<Note>  notes;
     std::vector<int>   noteOfFrame;    // índice de nota de cada cuadro (-1 = ninguna)
 
+    // Marcas de ciclo (pulsos glotales) para el render PSOLA. Se calculan una vez tras el análisis.
+    std::vector<int64_t> marks;        // posición de cada marca (muestras, relativa a `audio`)
+    std::vector<int>     markPeriod;   // período local de cada marca
+    std::vector<char>    markVoiced;   // 1 = zona sonora, 0 = sorda (paso fijo)
+
     double frameToSeconds (double frame) const noexcept { return frame * hop / sampleRate; }
     double lengthSeconds() const noexcept               { return (double) audio.size() / sampleRate; }
 
@@ -69,6 +74,29 @@ inline float targetMidi (const Frame& fr, const Note& n, const NoteEdit& e) noex
 {
     const float deviation = fr.midi - n.centerMidi;
     return n.centerMidi + e.shift + deviation * e.drift;
+}
+
+/** Peso del "drift" dentro de la nota: 0 en los bordes (entradas/salidas, scoops) y 1 en el
+    cuerpo, con rampas de ~60 ms. Así aplanar el vibrato no aplana la forma natural de la voz. */
+inline float driftWeight (const AnalysisData& d, const Note& n, int frame) noexcept
+{
+    const float ramp = (float) (0.060 * d.sampleRate / d.hop);
+    const float len = (float) (n.endFrame - n.startFrame);
+    const float r = std::max (1.0f, std::min (ramp, len * 0.3f));
+    const float w = std::min ((float) (frame - n.startFrame) / r, (float) (n.endFrame - 1 - frame) / r);
+    return std::clamp (w, 0.0f, 1.0f);
+}
+
+/** Altura de salida del cuadro `k` (la que se dibuja y la que suena, sin las transiciones suaves entre notas). */
+inline float targetMidiAt (const AnalysisData& d, const std::vector<NoteEdit>& edits, int k) noexcept
+{
+    const auto& fr = d.frames[(size_t) k];
+    const int ni = d.noteOfFrame[(size_t) k];
+    if (ni < 0 || (size_t) ni >= edits.size()) return fr.midi;
+    const auto& n = d.notes[(size_t) ni];
+    const auto& e = edits[(size_t) ni];
+    const float drift = 1.0f + (e.drift - 1.0f) * driftWeight (d, n, k);
+    return fr.midi + e.shift + (fr.midi - n.centerMidi) * (drift - 1.0f);
 }
 
 inline float hzToMidi (float hz) noexcept   { return 69.0f + 12.0f * std::log2 (hz / 440.0f); }
